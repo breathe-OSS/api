@@ -380,7 +380,7 @@ def test_sensor_payload_is_cached(monkeypatch, no_festivals):
 
 def test_sensor_payload_warns_above_ceiling(monkeypatch, no_festivals):
     monkeypatch.setattr(fetchers, "_legacy_zone_payload", _no_legacy)
-    _live("doda_town", pm2_5=fetchers.SPIKE_PM25_CEILING + 1, pm10=10.0)
+    _live("doda_town_Kashtigarh", pm2_5=fetchers.SPIKE_PM25_CEILING + 1, pm10=10.0)
 
     payload = asyncio.run(fetchers.get_sensor_zone_data("kashtigarh"))
 

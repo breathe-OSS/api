@@ -279,7 +279,7 @@ def _seed(zone_id, values, step=900):
 
 
 def test_historical_json_for_sensor_slug(client):
-    base = _seed("doda_town", [(10.0, 20.0), (30.0, 40.0)])
+    base = _seed("doda_town_Kashtigarh", [(10.0, 20.0), (30.0, 40.0)])
 
     body = client.get("/historical-data/kashtigarh/1d/15m/pm2.5,pm10").json()
 
