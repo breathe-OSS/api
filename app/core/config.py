@@ -76,10 +76,7 @@ def _build_sensor_zones() -> Dict[str, Dict[str, Any]]:
         nodes = [node for node in entry.get("nodes", []) if node.get("enabled", True)]
 
         for node in nodes:
-            if len(nodes) > 1:
-                history_key = f"{zone_id}_{node['name']}"
-            else:
-                history_key = zone_id
+            history_key = f"{zone_id}_{node['name']}"
 
             sensors[node["id"]] = {
                 "id": node["id"],

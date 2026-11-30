@@ -1315,10 +1315,7 @@ def _complete_node_map(
             node_map[name] = {**live_nodes[name], "status": "active"}
             continue
 
-        if len(node_names) > 1:
-            history_key = f"{zone_id}_{name}"
-        else:
-            history_key = zone_id
+        history_key = f"{zone_id}_{name}"
 
         node_map[name] = {
             "pm2_5": None,
@@ -1405,34 +1402,19 @@ async def get_zone_data(
 
                 else:
                     try:
-                        if len(nodes) > 1:
-                            fetched_data = await fetch_multi_node_airgradient(
-                                zone_id=zone_id,
-                                nodes=nodes,
-                                token=token,
-                                lat=lat,
-                                lon=lon,
-                                zone_type=zone_type,
-                            )
-                            comps = fetched_data["current_comps"]
-                            source_name = (
-                                f"airgradient ({comps['_node_count']}/"
-                                f"{comps['_total_nodes']} sensors) + openmeteo"
-                            )
-
-                        else:
-                            config = nodes[0]
-                            node_token = _resolve_node_token(config, token)
-                            fetched_data = await fetch_airgradient_common(
-                                zone_id=zone_id,
-                                loc_id=config["location_id"],
-                                token=node_token,
-                                lat=lat,
-                                lon=lon,
-                                zone_type=zone_type,
-                                node_name=config.get("name", "Node 1"),
-                            )
-                            source_name = "airgradient + openmeteo"
+                        fetched_data = await fetch_multi_node_airgradient(
+                            zone_id=zone_id,
+                            nodes=nodes,
+                            token=token,
+                            lat=lat,
+                            lon=lon,
+                            zone_type=zone_type,
+                        )
+                        comps = fetched_data["current_comps"]
+                        source_name = (
+                            f"airgradient ({comps['_node_count']}/"
+                            f"{comps['_total_nodes']} sensors) + openmeteo"
+                        )
 
                         if "_spike_warning" in fetched_data["current_comps"]:
                             sensor_offline_warning = fetched_data["current_comps"]["_spike_warning"]
