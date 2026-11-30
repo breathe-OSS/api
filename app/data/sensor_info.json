@@ -241,6 +241,17 @@
       "latitude": 33.2308,
       "longitude": 75.2423,
       "installation_date": "Nov 23, 2026"
+    },
+    {
+      "name": "Bhalra, Bhadarwah",
+      "zone": "Doda",
+      "location_id": 216258,
+      "provider": "AirGradient",
+      "model": "O-1PST",
+      "is_kit": false,
+      "latitude": 32.992,
+      "longitude": 75.718,
+      "installation_date": "Nov 29, 2026"
     }
   ]
 }

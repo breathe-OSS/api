@@ -101,6 +101,12 @@
         "id": "kashtigarh",
         "name": "Kashtigarh",
         "enabled": true
+      },
+      {
+        "location_id": 216258,
+        "id": "bhalra-bhadarwah",
+        "name": "Bhalra, Bhadarwah",
+        "enabled": true
       }
     ]
   },
