@@ -548,6 +548,33 @@ def recalibrate_stored_pm25() -> int:
         conn.close()
 
 
+def last_reading_time(zone_id: str) -> Optional[float]:
+    """When a zone last stored a reading with PM2.5, or None if it never has."""
+    conn = get_connection()
+    c = conn.cursor()
+    marker = _placeholder(_is_postgres(conn))
+
+    try:
+        c.execute(
+            f"SELECT MAX(timestamp) as last FROM sensor_readings WHERE zone_id = {marker} AND pm2_5 IS NOT NULL",
+            (zone_id,),
+        )
+        row = c.fetchone()
+        if row is None:
+            return None
+        last = dict(row)["last"]
+        if last is None:
+            return None
+        return float(last)
+
+    except Exception as e:
+        print(f"DB Last Reading Error: {e}")
+        return None
+
+    finally:
+        conn.close()
+
+
 def reading_times(zone_id: str, since: float) -> List[float]:
     """Times of every stored reading with PM2.5 for a zone since a point, oldest first."""
     conn = get_connection()
