@@ -52,7 +52,7 @@ AG_BASE_URL = "https://api.airgradient.com/public/api/v1"
 # it: with several workers each one warms its own copy.
 _RAM_CACHE = {}
 
-# zone_id + node name -> when that node last produced a spike.
+# zone_id + node name -> the spike that node last produced and when.
 _SPIKE_CACHE = {}
 
 # history key of a sensor -> its last reading and status.
@@ -214,13 +214,62 @@ def _spike_grace_remaining(node_cache_key: str, current_time: float) -> Optional
     if node_cache_key not in _SPIKE_CACHE:
         return None
 
-    time_since_spike = current_time - _SPIKE_CACHE[node_cache_key]
+    time_since_spike = current_time - _SPIKE_CACHE[node_cache_key]["at"]
 
     if time_since_spike < SPIKE_GRACE_PERIOD:
         return int((SPIKE_GRACE_PERIOD - time_since_spike) / 60)
 
     del _SPIKE_CACHE[node_cache_key]
     return None
+
+
+def _record_spike(
+    node_cache_key: str,
+    current_time: float,
+    kind: str,
+    pm25: float,
+    pm10: Optional[float],
+    reading_ts: float,
+    jump: Optional[float] = None,
+) -> None:
+    pm25_ceil, pm10_ceil = _get_spike_ceilings(reading_ts)
+    _SPIKE_CACHE[node_cache_key] = {
+        "at": current_time,
+        "kind": kind,
+        "pm2_5": round(pm25, 2),
+        "pm10": round(pm10, 2) if pm10 is not None else None,
+        "jump": round(jump, 2) if jump is not None else None,
+        "pm2_5_limit": pm25_ceil,
+        "pm10_limit": pm10_ceil,
+        "jump_limit": _get_spike_pm25_jump(reading_ts),
+    }
+
+
+def spike_detail(node_cache_key: str, current_time: float) -> Optional[Dict[str, Any]]:
+    """What tripped spike protection for a node and when it clears, while it is held out."""
+    spike = _SPIKE_CACHE.get(node_cache_key)
+    if spike is None:
+        return None
+
+    clears_at = spike["at"] + SPIKE_GRACE_PERIOD
+    if current_time >= clears_at:
+        return None
+
+    detail = {
+        "kind": spike["kind"],
+        "pm2_5": spike["pm2_5"],
+        "pm10": spike["pm10"],
+        "detected_at": spike["at"],
+        "clears_at": clears_at,
+        "window_minutes": 60,
+    }
+    if spike["kind"] == "ceiling":
+        detail["pm2_5_limit"] = spike["pm2_5_limit"]
+        detail["pm10_limit"] = spike["pm10_limit"]
+    else:
+        detail["jump"] = spike["jump"]
+        detail["jump_limit"] = spike["jump_limit"]
+    return detail
 
 
 def _is_jump_spike(
@@ -756,7 +805,7 @@ async def fetch_airgradient_common(
                     f"{node_name}: absolute threshold exceeded "
                     f"(PM2.5={pm25_val:.0f} or PM10={pm10_val:.0f})"
                 )
-                _SPIKE_CACHE[node_cache_key] = current_time
+                _record_spike(node_cache_key, current_time, "ceiling", pm25_val, pm10_val, reading_ts)
                 pm25 = None
                 pm10 = None
 
@@ -767,7 +816,9 @@ async def fetch_airgradient_common(
                         f"{node_name}: sudden spike detected "
                         f"(PM2.5 jumped +{int(pm25_jump)} in 1 hour)"
                     )
-                    _SPIKE_CACHE[node_cache_key] = current_time
+                    _record_spike(
+                        node_cache_key, current_time, "jump", pm25_val, pm10_val, reading_ts, pm25_jump
+                    )
                     pm25 = None
                     pm10 = None
 
@@ -1032,7 +1083,7 @@ async def fetch_multi_node_airgradient(
                 f"{node_name}: absolute threshold exceeded "
                 f"(PM2.5={pm25_val:.0f} or PM10={pm10_val:.0f})"
             )
-            _SPIKE_CACHE[node_cache_key] = current_time
+            _record_spike(node_cache_key, current_time, "ceiling", pm25_val, pm10_val, reading_ts)
             _remember_node(node_zone_id, "spike_detected", warning=spike_warnings[-1])
             continue
 
@@ -1047,7 +1098,9 @@ async def fetch_multi_node_airgradient(
                 f"{node_name}: sudden spike detected "
                 f"(PM2.5 jumped +{int(pm25_jump)} in 1 hour)"
             )
-            _SPIKE_CACHE[node_cache_key] = current_time
+            _record_spike(
+                node_cache_key, current_time, "jump", pm25_val, pm10_val, reading_ts, pm25_jump
+            )
             _remember_node(node_zone_id, "spike_detected", warning=spike_warnings[-1])
             continue
 
@@ -1639,6 +1692,34 @@ async def _legacy_zone_payload(zone_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _status_warning(spike: Optional[Dict[str, Any]], current_time: float) -> str:
+    """The warning text for a sensor that has no live reading to show."""
+    if spike is None:
+        return (
+            "This sensor is offline right now. Showing satellite-based estimates "
+            "from Open-Meteo for its location. You can still view its history "
+            "from when it was online."
+        )
+
+    if spike["kind"] == "ceiling":
+        reason = (
+            f"PM2.5 {spike['pm2_5']:.0f} or PM10 {spike['pm10'] or 0:.0f} went over the "
+            f"{spike['pm2_5_limit']:.0f} / {spike['pm10_limit']:.0f} limit"
+        )
+    else:
+        reason = (
+            f"PM2.5 jumped +{spike['jump']:.0f} in an hour, over the "
+            f"{spike['jump_limit']:.0f} limit"
+        )
+
+    minutes = max(1, round((spike["clears_at"] - current_time) / 60))
+    return (
+        f"Spike protection was triggered by very high or unnatural readings ({reason}). "
+        f"It clears in about {minutes} minutes. Showing satellite-based estimates "
+        "from Open-Meteo until then. You can still view its history."
+    )
+
+
 async def get_sensor_zone_data(sensor_id: str, force_refresh: bool = False) -> Dict[str, Any]:
     """Build the payload for one sensor, served as a zone of its own."""
     sensor = SENSOR_ZONES[sensor_id]
@@ -1701,6 +1782,7 @@ async def get_sensor_zone_data(sensor_id: str, force_refresh: bool = False) -> D
                 "humidity": reading.get("humidity"),
             }
             status = "active"
+            status_detail = None
 
             warning_msg = None
             pm25_ceil, pm10_ceil = _get_spike_ceilings(current_time)
@@ -1727,14 +1809,13 @@ async def get_sensor_zone_data(sensor_id: str, force_refresh: bool = False) -> D
                 "humidity": None,
             }
             status = live["status"] if live else "offline"
-
-            if live and live.get("warning"):
-                warning_msg = f"{live['warning']}. Using satellite-based estimates from Open-Meteo."
-            else:
-                warning_msg = (
-                    "This sensor is offline right now. Showing satellite-based "
-                    "estimates from Open-Meteo for its location."
-                )
+            spike = spike_detail(sensor["history_key"], current_time)
+            status_detail = {
+                "state": "spike" if spike else "offline",
+                "last_seen": database.last_reading_time(sensor["history_key"]),
+                "spike": spike,
+            }
+            warning_msg = _status_warning(spike, current_time)
 
     except Exception as e:
         print(f"Sensor zone {sensor_id} failed: {e}")
@@ -1748,6 +1829,7 @@ async def get_sensor_zone_data(sensor_id: str, force_refresh: bool = False) -> D
         **_place_fields(sensor),
         "location_id": sensor["location_id"],
         "sensor_status": status,
+        "status_detail": status_detail,
         "source": source_name,
         "timestamp_unix": timestamp,
         "built_at": current_time,

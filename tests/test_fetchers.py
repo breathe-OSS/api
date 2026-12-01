@@ -80,7 +80,7 @@ def test_jump_spike_off_during_festivals():
 
 
 def test_spike_grace_expires_and_clears():
-    fetchers._SPIKE_CACHE["z_a"] = 1000.0
+    fetchers._SPIKE_CACHE["z_a"] = {"at": 1000.0}
 
     assert fetchers._spike_grace_remaining("z_a", 1000.0 + 600) == 50
     assert fetchers._spike_grace_remaining("z_a", 1000.0 + fetchers.SPIKE_GRACE_PERIOD) is None
@@ -410,6 +410,63 @@ def test_sensor_payload_falls_back_when_reading_is_stale(monkeypatch):
     assert payload["readings"]["pm2_5"] == 12.0
     assert payload["raw_available"] is False
     assert "offline" in payload["warning"]
+
+
+def _satellite(monkeypatch):
+    async def fake_openmeteo(lat, lon, zone_type):
+        return {"current_comps": {"pm2_5": 12.0, "pm10": 30.0}, "history": []}
+
+    monkeypatch.setattr(fetchers, "_legacy_zone_payload", _no_legacy)
+    monkeypatch.setattr(fetchers, "fetch_openmeteo_live", fake_openmeteo)
+
+
+def test_offline_sensor_reports_last_seen(monkeypatch):
+    _satellite(monkeypatch)
+    seen = time.time() - 7200
+    database.save_readings([
+        {"zone_id": "srinagar_Bemina", "timestamp": seen, "pm2_5": 40.0, "pm10": 60.0},
+    ])
+
+    payload = asyncio.run(fetchers.get_sensor_zone_data("bemina"))
+
+    assert payload["status_detail"] == {"state": "offline", "last_seen": seen, "spike": None}
+    assert "history from when it was online" in payload["warning"]
+
+
+def test_spiking_sensor_explains_jump(monkeypatch):
+    _satellite(monkeypatch)
+    now = time.time()
+    fetchers._record_spike("srinagar_Bemina", now - 600, "jump", 642.0, 700.0, _local(2026, 12, 1), 320.0)
+
+    payload = asyncio.run(fetchers.get_sensor_zone_data("bemina"))
+    spike = payload["status_detail"]["spike"]
+
+    assert payload["status_detail"]["state"] == "spike"
+    assert spike["kind"] == "jump"
+    assert spike["jump"] == 320.0
+    assert spike["jump_limit"] == fetchers.SPIKE_PM25_JUMP_COLD
+    assert spike["clears_at"] == now - 600 + fetchers.SPIKE_GRACE_PERIOD
+    assert "jumped +320 in an hour, over the 300 limit" in payload["warning"]
+    assert "about 50 minutes" in payload["warning"]
+
+
+def test_spiking_sensor_explains_ceiling(monkeypatch):
+    _satellite(monkeypatch)
+    fetchers._record_spike("srinagar_Bemina", time.time(), "ceiling", 3100.0, 200.0, _local(2026, 12, 1))
+
+    payload = asyncio.run(fetchers.get_sensor_zone_data("bemina"))
+    spike = payload["status_detail"]["spike"]
+
+    assert (spike["pm2_5_limit"], spike["pm10_limit"]) == (3000, 5000)
+    assert "jump" not in spike
+    assert "over the 3000 / 5000 limit" in payload["warning"]
+
+
+def test_active_sensor_has_no_status_detail(monkeypatch, no_festivals):
+    monkeypatch.setattr(fetchers, "_legacy_zone_payload", _no_legacy)
+    _live("srinagar_Kanipora", pm2_5=40.0, pm10=60.0)
+
+    assert asyncio.run(fetchers.get_sensor_zone_data("kanipora"))["status_detail"] is None
 
 
 def test_sensor_weather_reclassified_with_sensor_pm25():
