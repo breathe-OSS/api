@@ -37,9 +37,16 @@ def test_festival_window():
     assert not fetchers.is_festival_window(_local(2026, 11, 14, 12))
 
 
-def test_spike_ceilings_rise_on_festival_days():
-    assert fetchers._get_spike_ceilings(_local(2026, 11, 8, 21)) == (999, 999)
-    assert fetchers._get_spike_ceilings(_local(2026, 7, 1)) == (600, 900)
+def test_spike_ceilings_rise_on_festival_days(monkeypatch):
+    monkeypatch.setattr(fetchers, "_FESTIVAL_DATES", {"2026-07-01"})
+    assert fetchers._get_spike_ceilings(_local(2026, 7, 1, 21)) == (999, 999)
+    assert fetchers._get_spike_ceilings(_local(2026, 7, 2)) == (600, 900)
+
+
+def test_spike_ceilings_rise_in_cold_season():
+    assert fetchers._get_spike_ceilings(_local(2026, 12, 1)) == (3000, 5000)
+    assert fetchers._get_spike_ceilings(_local(2026, 11, 8, 21)) == (3000, 5000)
+    assert fetchers._get_spike_ceilings(_local(2026, 3, 1)) == (600, 900)
 
 
 def test_cold_season_thresholds():
@@ -380,7 +387,7 @@ def test_sensor_payload_is_cached(monkeypatch, no_festivals):
 
 def test_sensor_payload_warns_above_ceiling(monkeypatch, no_festivals):
     monkeypatch.setattr(fetchers, "_legacy_zone_payload", _no_legacy)
-    _live("doda_town_Kashtigarh", pm2_5=fetchers.SPIKE_PM25_CEILING + 1, pm10=10.0)
+    _live("doda_town_Kashtigarh", pm2_5=fetchers._get_spike_ceilings()[0] + 1, pm10=10.0)
 
     payload = asyncio.run(fetchers.get_sensor_zone_data("kashtigarh"))
 

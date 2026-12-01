@@ -75,6 +75,8 @@ MAX_READING_AGE = 3600
 # anything above is the sensor being blown on, sprayed, or on fire.
 SPIKE_PM25_CEILING = 600
 SPIKE_PM10_CEILING = 900
+SPIKE_PM25_CEILING_COLD = 3000
+SPIKE_PM10_CEILING_COLD = 5000
 
 # cold/heating months where temperature inversions and evening heating
 # smoke cause genuine rapid rises in particulates.
@@ -126,7 +128,10 @@ def is_festival_window(ts: Optional[float] = None) -> bool:
 
 
 def _get_spike_ceilings(ts: Optional[float] = None) -> Tuple[float, float]:
-    """Return (pm25_ceiling, pm10_ceiling) based on whether it is a festival day."""
+    """Return (pm25_ceiling, pm10_ceiling) based on the season and festival days."""
+    month = datetime.fromtimestamp(ts).month if ts else datetime.now().month
+    if month in COLD_SEASON_MONTHS:
+        return SPIKE_PM25_CEILING_COLD, SPIKE_PM10_CEILING_COLD
     if is_festival_window(ts):
         return FESTIVAL_PM25_CEILING, FESTIVAL_PM10_CEILING
     return SPIKE_PM25_CEILING, SPIKE_PM10_CEILING
