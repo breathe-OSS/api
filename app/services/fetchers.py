@@ -1798,18 +1798,26 @@ def _ag_basic_time(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-async def _backfill_sensor_raw(client: httpx.AsyncClient, sensor: Dict[str, Any]) -> None:
-    """Walk one sensor's raw history back towards its first stored reading, a few chunks at a time."""
+def _sensor_token(sensor: Dict[str, Any]) -> Optional[str]:
+    """The private token a sensor is read with, or None for public and unconfigured ones."""
     zone_cfg = NODES_CONFIG.get(sensor["legacy_zone"]) or {}
     node_cfg = next(
         (n for n in zone_cfg.get("nodes", []) if n.get("id") == sensor["id"]), None
     )
     if node_cfg is None:
-        return
+        return None
 
     zone_token, _ = _resolve_airgradient_token(zone_cfg)
     token = _resolve_node_token(node_cfg, zone_token)
     if not token or token == "PUBLIC_TOKEN":
+        return None
+    return token
+
+
+async def _backfill_sensor_raw(client: httpx.AsyncClient, sensor: Dict[str, Any]) -> None:
+    """Walk one sensor's raw history back towards its first stored reading, a few chunks at a time."""
+    token = _sensor_token(sensor)
+    if token is None:
         return
 
     key = sensor["history_key"]
@@ -1862,6 +1870,115 @@ async def backfill_raw_history() -> None:
                 await _backfill_sensor_raw(client, sensor)
             except Exception as e:
                 print(f"Raw backfill error for {sensor['id']}: {e}")
+
+
+GAP_LOOKBACK = 7 * 86400
+GAP_MIN_LENGTH = 2700
+
+_GAPS_TRIED = set()
+
+
+def _find_gaps(times: List[float]) -> List[Tuple[float, float]]:
+    """Stretches between stored readings long enough that polls were missed."""
+    gaps = []
+    for before, after in zip(times, times[1:]):
+        if after - before > GAP_MIN_LENGTH:
+            gaps.append((before, after))
+    return gaps
+
+
+def _gap_rows(
+    history_key: str,
+    entries: List[Dict[str, Any]],
+    gap_start: float,
+    gap_end: float,
+) -> List[Dict[str, Any]]:
+    """Window means over a gap, spaced like the live polls and held to the same ceilings."""
+    uses_epa = sensor_uses_epa(
+        (_as_float(e.get("pm02_corrected")), _as_float(e.get("pm02")), _as_float(e.get("rhum")))
+        for e in entries
+    )
+
+    rows = []
+    end_times = []
+    end_ts = gap_start + AVERAGE_WINDOW
+    while end_ts <= gap_end - AVERAGE_WINDOW / 2:
+        end_times.append(end_ts)
+        end_ts += AVERAGE_WINDOW
+
+    for end_ts in end_times:
+        mean = _window_mean(entries, uses_epa, end_ts)
+        if mean is None:
+            continue
+
+        pm25_ceil, pm10_ceil = _get_spike_ceilings(end_ts)
+        pm10 = mean.get("pm10")
+        if mean["pm2_5"] > pm25_ceil:
+            continue
+        if pm10 is not None and pm10 > pm10_ceil:
+            continue
+
+        rows.append({
+            "zone_id": history_key,
+            "timestamp": end_ts,
+            "pm2_5": mean["pm2_5"],
+            "pm2_5_ag": mean.get("pm2_5_ag"),
+            "pm10": pm10,
+            "temp": mean.get("temp"),
+            "humidity": mean.get("humidity"),
+            **{key: mean.get(key) for key in RAW_KEYS},
+        })
+
+    return rows
+
+
+async def _backfill_sensor_gaps(client: httpx.AsyncClient, sensor: Dict[str, Any], now: float) -> None:
+    """Refill the stretches a sensor was missing from once it is reporting again."""
+    token = _sensor_token(sensor)
+    if token is None:
+        return
+
+    key = sensor["history_key"]
+
+    for gap_start, gap_end in _find_gaps(database.reading_times(key, now - GAP_LOOKBACK)):
+        if (key, gap_start, gap_end) in _GAPS_TRIED:
+            continue
+
+        params = {"token": token, "from": _ag_basic_time(gap_start), "to": _ag_basic_time(gap_end)}
+        url = f"{AG_BASE_URL}/locations/{sensor['location_id']}/measures/past"
+
+        try:
+            r = await client.get(url, params=params)
+        except Exception as e:
+            print(f"Gap backfill fetch failed for {sensor['id']}: {e}")
+            return
+
+        if r.status_code != 200:
+            print(f"Gap backfill for {sensor['id']} got {r.status_code}")
+            return
+
+        entries = r.json()
+        if not isinstance(entries, list):
+            entries = []
+
+        rows = _gap_rows(key, entries, gap_start, gap_end)
+        database.save_readings(rows)
+        _GAPS_TRIED.add((key, gap_start, gap_end))
+        print(
+            f"Gap backfill for {sensor['id']}: {len(rows)} readings between "
+            f"{_ag_basic_time(gap_start)} and {_ag_basic_time(gap_end)}"
+        )
+
+
+async def backfill_sensor_gaps() -> None:
+    """Fill in the time sensors were down or unreadable, from airgradient's stored past."""
+    now = datetime.now().timestamp()
+    async with httpx.AsyncClient(timeout=30) as client:
+        for sensor in SENSOR_ZONES.values():
+            try:
+                await _backfill_sensor_gaps(client, sensor, now)
+            except Exception as e:
+                print(f"Gap backfill error for {sensor['id']}: {e}")
 
 
 async def start_background_loop():

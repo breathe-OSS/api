@@ -435,3 +435,50 @@ def test_estimate_place_payload(monkeypatch):
     assert payload["raw"] is None
     assert payload["raw_available"] is False
     assert payload["district"] == "Anantnag"
+
+
+def test_find_gaps_skips_normal_poll_spacing():
+    times = [0.0, 900.0, 1800.0, 9000.0, 9900.0]
+
+    assert fetchers._find_gaps(times) == [(1800.0, 9000.0)]
+
+
+def test_gap_backfill_fills_missing_stretch_once(monkeypatch, no_festivals):
+    monkeypatch.setattr(fetchers, "_GAPS_TRIED", set())
+    sensor = fetchers.SENSOR_ZONES["kanipora"]
+    key = sensor["history_key"]
+    now = time.time()
+    gap_start = now - 4 * 3600
+    gap_end = now - 3600
+
+    database.save_readings([
+        {"zone_id": key, "timestamp": gap_start, "pm2_5": 10.0, "pm10": 20.0},
+        {"zone_id": key, "timestamp": gap_end, "pm2_5": 10.0, "pm10": 20.0},
+    ])
+
+    past = [
+        {"timestamp": _iso(gap_start + 300 * i), "pm02_corrected": 50, "pm10": 60}
+        for i in range(1, 36)
+    ]
+    client = FakeAirGradientClient({}, past)
+    monkeypatch.setattr(fetchers, "_sensor_token", lambda s: "tok")
+
+    asyncio.run(fetchers._backfill_sensor_gaps(client, sensor, now))
+
+    stored = database.get_history(key, hours=6)
+    filled = [r for r in stored if gap_start < r["ts"] < gap_end]
+    assert len(filled) == 11
+    assert all(r["pm2_5_ag"] == 50 for r in filled)
+
+    asyncio.run(fetchers._backfill_sensor_gaps(client, sensor, now))
+    assert len(client.requests) == 1
+
+
+def test_gap_backfill_drops_readings_above_ceiling(no_festivals):
+    start = _local(2026, 7, 1)
+    entries = [
+        {"timestamp": _iso(start + 300 * i), "pm02_corrected": 700, "pm10": 60}
+        for i in range(1, 12)
+    ]
+
+    assert fetchers._gap_rows("z", entries, start, start + 3600) == []

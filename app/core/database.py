@@ -548,6 +548,31 @@ def recalibrate_stored_pm25() -> int:
         conn.close()
 
 
+def reading_times(zone_id: str, since: float) -> List[float]:
+    """Times of every stored reading with PM2.5 for a zone since a point, oldest first."""
+    conn = get_connection()
+    c = conn.cursor()
+    marker = _placeholder(_is_postgres(conn))
+
+    try:
+        c.execute(
+            f"""
+                SELECT timestamp as ts FROM sensor_readings
+                WHERE zone_id = {marker} AND timestamp > {marker} AND pm2_5 IS NOT NULL
+                ORDER BY timestamp ASC
+            """,
+            (zone_id, since),
+        )
+        return [float(dict(row)["ts"]) for row in c.fetchall()]
+
+    except Exception as e:
+        print(f"DB Reading Times Error: {e}")
+        return []
+
+    finally:
+        conn.close()
+
+
 def raw_backfill_window(history_key: str) -> Optional[Tuple[float, float]]:
     """Where the raw backfill for a sensor stands, as (oldest stored reading, oldest covered so far)."""
     conn = get_connection()
