@@ -84,7 +84,7 @@ COLD_SEASON_MONTHS = {10, 11, 12, 1, 2}  # October through February
 
 # a jump this large inside an hour is local interference rather than weather.
 SPIKE_PM25_JUMP_DEFAULT = 200
-SPIKE_PM25_JUMP_COLD = 300
+SPIKE_PM25_JUMP_COLD = 1000
 SPIKE_PM25_JUMP = SPIKE_PM25_JUMP_DEFAULT
 
 # how far from exactly one hour ago a stored reading may sit and still be used

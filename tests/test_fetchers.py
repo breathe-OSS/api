@@ -436,17 +436,17 @@ def test_offline_sensor_reports_last_seen(monkeypatch):
 def test_spiking_sensor_explains_jump(monkeypatch):
     _satellite(monkeypatch)
     now = time.time()
-    fetchers._record_spike("srinagar_Bemina", now - 600, "jump", 642.0, 700.0, _local(2026, 12, 1), 320.0)
+    fetchers._record_spike("srinagar_Bemina", now - 600, "jump", 1200.0, 700.0, _local(2026, 12, 1), 1050.0)
 
     payload = asyncio.run(fetchers.get_sensor_zone_data("bemina"))
     spike = payload["status_detail"]["spike"]
 
     assert payload["status_detail"]["state"] == "spike"
     assert spike["kind"] == "jump"
-    assert spike["jump"] == 320.0
+    assert spike["jump"] == 1050.0
     assert spike["jump_limit"] == fetchers.SPIKE_PM25_JUMP_COLD
     assert spike["clears_at"] == now - 600 + fetchers.SPIKE_GRACE_PERIOD
-    assert "jumped +320 in an hour, over the 300 limit" in payload["warning"]
+    assert f"jumped +1050 in an hour, over the {fetchers.SPIKE_PM25_JUMP_COLD} limit" in payload["warning"]
     assert "about 50 minutes" in payload["warning"]
 
 
